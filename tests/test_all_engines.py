@@ -25,6 +25,13 @@ AI_ML_ENGINES = frozenset({"huggingface"})
 ARCHIVE_ENGINES = frozenset({"archive_org"})
 
 
+@pytest.fixture(autouse=True)
+def _reddit_configured(request, monkeypatch):
+    """Reddit is always-on once a search box ID is set; one test covers the unset case."""
+    if "reddit_unset" not in request.keywords:
+        monkeypatch.setenv("MONSTER_REDDIT_CSE_IDS", "test-box")
+
+
 def _result(url: str, title: str, source: str = "test") -> SearchResult:
     return SearchResult(url=url, title=title, snippet="", source=source, published="")
 
@@ -142,6 +149,16 @@ async def test_general_query_only_always_on():
     for name in ("arxiv", "semantic_scholar", "openalex", "osv",
                  "deps", "whodat", "zoekt", "archive_org"):
         assert name not in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.reddit_unset
+async def test_reddit_is_left_out_until_a_search_box_is_configured():
+    """A fresh clone has no box ID; reddit must not fail every search."""
+    with _EngineContext() as ctx:
+        message, _ = await AllEnginesClient().search("mini PC 96GB DDR5")
+    assert "reddit" not in message
+    ctx._mocks["RedditClient"].assert_not_called()
 
 
 @pytest.mark.asyncio

@@ -1,205 +1,209 @@
-"""Tests for Reddit search client (RSS/Atom feed)."""
+"""Tests for the Reddit client (Google search box limited to reddit.com)."""
 
 from __future__ import annotations
+
+import json
+import time
 
 import httpx
 import pytest
 import respx
 
-from monster_search.clients.reddit import RedditClient
+from monster_search.clients import reddit
+from monster_search.clients.reddit import RedditBudgetSpent, RedditClient
+from monster_search.config import Config
 from monster_search.models import SearchResult
 
+TOKEN_URL = "https://cse.google.com/cse/cse.js"
+SEARCH_URL = "https://cse.google.com/cse/element/v1"
 
-REDDIT_RSS_RESPONSE = """\
-<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
-  <title>reddit search: search aggregators</title>
-  <entry>
-    <title>Best search aggregators in 2026</title>
-    <link href="https://old.reddit.com/r/selfhosted/comments/abc123/best_search_aggregators/"/>
-    <updated>2024-03-15T10:53:20+00:00</updated>
-    <category term="selfhosted" label="r/selfhosted"/>
-    <content type="html">I've been looking for a good search tool that combines multiple sources...</content>
-  </entry>
-  <entry>
-    <title>SearXNG vs alternatives</title>
-    <link href="https://old.reddit.com/r/selfhosted/comments/def456/searxng_vs_alternatives/"/>
-    <updated>2024-03-14T07:06:40+00:00</updated>
-    <category term="selfhosted" label="r/selfhosted"/>
-    <content type="html"></content>
-  </entry>
-</feed>
-"""
 
-REDDIT_RSS_EMPTY = """\
-<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
-  <title>reddit search: xyznonexistent123</title>
-</feed>
-"""
+def _token_js(token: str = "tok123") -> str:
+    opts = {"cse_token": token, "cselibVersion": "lib9", "exp": ["csqr", "cc"]}
+    return f"(function(opts_){{/* loader */}})({json.dumps(opts)});"
+
+
+def _jsonp(results: list[dict] | None = None, error: dict | None = None) -> str:
+    body: dict = {"cursor": {"currentPageIndex": 0}}
+    if results is not None:
+        body["results"] = results
+    if error is not None:
+        body["error"] = error
+    return f"/*O_o*/\n_({json.dumps(body)});"
+
+
+RESULTS = [
+    {
+        "unescapedUrl": "https://www.reddit.com/r/selfhosted/",
+        "titleNoFormatting": "r/selfhosted - Reddit",
+        "contentNoFormatting": "r/selfhosted: A place to share...",
+    },
+    {
+        "unescapedUrl": "https://www.reddit.com/r/selfhosted/comments/abc123/best_search_aggregators/",
+        "titleNoFormatting": "Best search aggregators in 2026 : r/selfhosted - Reddit",
+        "contentNoFormatting": "5 hours ago ... I've been looking for a good search tool",
+    },
+    {
+        "unescapedUrl": "https://www.reddit.com/r/selfhosted/comments/abc123/best_search_aggregators/?rdt=1",
+        "titleNoFormatting": "Best search aggregators in 2026 : r/selfhosted - Reddit",
+        "contentNoFormatting": "duplicate of the post above",
+    },
+    {
+        "unescapedUrl": "https://old.reddit.com/r/docker/comments/def456/searxng_vs_alternatives/",
+        "titleNoFormatting": "SearXNG vs alternatives - Reddit",
+        "contentNoFormatting": "Nov 28, 2026 ... Skip to main content SearXNG or Whoogle?",
+    },
+]
+
+
+@pytest.fixture
+def config(monkeypatch) -> Config:
+    monkeypatch.setenv("MONSTER_REDDIT_CSE_IDS", "box1,box2")
+    monkeypatch.setenv("MONSTER_SOCKS_PROXIES", "socks5://10.0.0.2:1085")
+    return Config()
+
+
+def test_not_configured_says_which_setting_is_missing():
+    with pytest.raises(RuntimeError, match="MONSTER_REDDIT_CSE_IDS"):
+        RedditClient(Config()).search("anything")
 
 
 @respx.mock
-def test_reddit_search():
-    """Basic search returns SearchResults with subreddit in title."""
-    respx.get("https://www.reddit.com/search.rss").mock(
-        return_value=httpx.Response(200, text=REDDIT_RSS_RESPONSE)
-    )
-    client = RedditClient()
-    results = client.search("search aggregators", max_results=5)
+def test_never_searches_from_the_machines_own_address(monkeypatch):
+    monkeypatch.setenv("MONSTER_REDDIT_CSE_IDS", "box1")
+    token = respx.get(TOKEN_URL)
+
+    with pytest.raises(RuntimeError, match="MONSTER_SOCKS_PROXIES"):
+        RedditClient(Config()).search("x")
+    assert token.call_count == 0
+    assert not reddit.STATE_PATH.exists()
+
+
+@respx.mock
+def test_search_keeps_posts_only_and_cleans_them(config):
+    respx.get(TOKEN_URL).mock(return_value=httpx.Response(200, text=_token_js()))
+    respx.get(SEARCH_URL).mock(return_value=httpx.Response(200, text=_jsonp(RESULTS)))
+
+    results = RedditClient(config).search("search aggregators", max_results=10)
+
+    assert [type(r) for r in results] == [SearchResult, SearchResult]
+    first, second = results
+    assert first.title == "Best search aggregators in 2026 [r/selfhosted]"
+    assert first.url == "https://reddit.com/r/selfhosted/comments/abc123/best_search_aggregators/"
+    assert first.snippet == "I've been looking for a good search tool"
+    assert first.source == "reddit"
+    expected_day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 5 * 3600))
+    assert first.published == expected_day
+    assert second.title == "SearXNG vs alternatives [r/docker]"
+    assert second.url.startswith("https://reddit.com/r/docker/comments/def456/")
+    assert second.published == "2026-11-28"
+    assert second.snippet == "SearXNG or Whoogle?"
+
+
+@respx.mock
+def test_search_sends_token_query_and_date_window(config):
+    respx.get(TOKEN_URL).mock(return_value=httpx.Response(200, text=_token_js("abc")))
+    route = respx.get(SEARCH_URL).mock(return_value=httpx.Response(200, text=_jsonp([])))
+
+    RedditClient(config).search("python asyncio", days=2)
+
+    params = route.calls[0].request.url.params
+    assert params["cx"] == "box1"
+    assert params["q"] == "python asyncio"
+    assert params["cse_tok"] == "abc"
+    assert params["exp"] == "csqr,cc"
+    assert params["sort"].startswith("date:r:")
+
+
+@respx.mock
+def test_google_refusal_moves_to_the_next_box(config):
+    respx.get(TOKEN_URL).mock(return_value=httpx.Response(200, text=_token_js()))
+    route = respx.get(SEARCH_URL).mock(side_effect=[
+        httpx.Response(200, text=_jsonp(error={"code": 429, "message": "slow down"})),
+        httpx.Response(200, text=_jsonp(RESULTS)),
+    ])
+
+    results = RedditClient(config).search("x")
 
     assert len(results) == 2
-    assert all(isinstance(r, SearchResult) for r in results)
-    assert results[0].source == "reddit"
-    assert "[r/selfhosted]" in results[0].title
-    assert "Best search aggregators" in results[0].title
-    assert "reddit.com" in results[0].url
-    assert "/r/selfhosted/comments/abc123/" in results[0].url
-    assert "looking for a good search tool" in results[0].snippet
+    assert [c.request.url.params["cx"] for c in route.calls] == ["box1", "box2"]
 
 
 @respx.mock
-def test_reddit_empty():
-    """Empty feed returns empty list."""
-    respx.get("https://www.reddit.com/search.rss").mock(
-        return_value=httpx.Response(200, text=REDDIT_RSS_EMPTY)
+def test_a_deleted_box_is_skipped(config):
+    respx.get(TOKEN_URL, params={"cx": "box1"}).mock(
+        return_value=httpx.Response(200, text="(function(opts_){})({});")
     )
-    client = RedditClient()
-    results = client.search("xyznonexistent123")
-    assert results == []
+    respx.get(TOKEN_URL, params={"cx": "box2"}).mock(
+        return_value=httpx.Response(200, text=_token_js())
+    )
+    route = respx.get(SEARCH_URL).mock(return_value=httpx.Response(200, text=_jsonp(RESULTS)))
+
+    assert len(RedditClient(config).search("x")) == 2
+    assert [c.request.url.params["cx"] for c in route.calls] == ["box2"]
 
 
 @respx.mock
-def test_reddit_error():
-    """HTTP 500 raises HTTPStatusError."""
-    respx.get("https://www.reddit.com/search.rss").mock(
-        return_value=httpx.Response(500)
-    )
-    client = RedditClient()
-    with pytest.raises(httpx.HTTPStatusError):
-        client.search("test")
+def test_every_failure_is_reported_when_nothing_works(config):
+    respx.get(TOKEN_URL).mock(return_value=httpx.Response(200, text=_token_js()))
+    respx.get(SEARCH_URL).mock(return_value=httpx.Response(200, text="<html>captcha</html>"))
+
+    with pytest.raises(RuntimeError, match="every search box and exit failed") as err:
+        RedditClient(config).search("x")
+    assert str(err.value).count("unreadable answer") == 2
 
 
 @respx.mock
-def test_reddit_timeout():
-    """ReadTimeout raises TimeoutException."""
-    respx.get("https://www.reddit.com/search.rss").mock(
-        side_effect=httpx.ReadTimeout("timed out")
-    )
-    client = RedditClient()
-    with pytest.raises(httpx.TimeoutException):
-        client.search("test")
+def test_timeout_is_a_failure_not_a_crash(config):
+    respx.get(TOKEN_URL).mock(side_effect=httpx.ReadTimeout("timed out"))
+
+    with pytest.raises(RuntimeError, match="ReadTimeout"):
+        RedditClient(config).search("x")
 
 
 @respx.mock
-def test_reddit_sends_correct_params():
-    """Verify q, limit, sort=relevance, type=link sent to RSS endpoint."""
-    respx.get("https://www.reddit.com/search.rss").mock(
-        return_value=httpx.Response(200, text=REDDIT_RSS_EMPTY)
+def test_each_search_spends_one_slot_of_the_hourly_budget(config):
+    respx.get(TOKEN_URL).mock(return_value=httpx.Response(200, text=_token_js()))
+    respx.get(SEARCH_URL).mock(return_value=httpx.Response(200, text=_jsonp([])))
+
+    RedditClient(config).search("a")
+    RedditClient(config).search("b")
+
+    state = json.loads(reddit.STATE_PATH.read_text(encoding="utf-8"))
+    assert len(state["calls"]) == 2
+
+
+def test_spent_budget_refuses_without_calling_google(config):
+    now = time.time()
+    reddit.STATE_PATH.write_text(
+        json.dumps({"calls": [now - 10] * reddit.HOURLY_CAP}), encoding="utf-8"
     )
-    client = RedditClient()
-    client.search("python asyncio", max_results=10)
-
-    request = respx.calls[0].request
-    url_str = str(request.url)
-    assert "q=python" in url_str
-    assert "limit=10" in url_str
-    assert "sort=relevance" in url_str
-    assert "type=link" in url_str
+    with pytest.raises(RedditBudgetSpent, match="hourly budget"):
+        RedditClient(config).search("x")
 
 
-@respx.mock
-def test_reddit_empty_content_snippet():
-    """When content is empty, snippet is empty string."""
-    respx.get("https://www.reddit.com/search.rss").mock(
-        return_value=httpx.Response(200, text=REDDIT_RSS_RESPONSE)
+def test_slots_older_than_an_hour_are_released(config):
+    reddit.STATE_PATH.write_text(
+        json.dumps({"calls": [time.time() - 3700] * reddit.HOURLY_CAP}), encoding="utf-8"
     )
-    client = RedditClient()
-    results = client.search("searxng", max_results=5)
-
-    # Second entry has empty content
-    assert results[1].snippet == ""
+    reddit._take_slot()
+    state = json.loads(reddit.STATE_PATH.read_text(encoding="utf-8"))
+    assert len(state["calls"]) == 1
 
 
-@respx.mock
-def test_reddit_published_format():
-    """Atom updated timestamp formatted as 'YYYY-MM-DD HH:MM UTC'."""
-    respx.get("https://www.reddit.com/search.rss").mock(
-        return_value=httpx.Response(200, text=REDDIT_RSS_RESPONSE)
-    )
-    client = RedditClient()
-    results = client.search("test", max_results=5)
-
-    assert results[0].published is not None
-    assert results[0].published == "2024-03-15 10:53 UTC"
+def test_probe_result_is_reused_only_while_fresh():
+    reddit.save_probe(True, "", now=1000.0)
+    assert reddit.last_probe(3600, now=1000.0 + 3599) == (True, "")
+    assert reddit.last_probe(3600, now=1000.0 + 3601) is None
 
 
 @respx.mock
 @pytest.mark.asyncio
-async def test_reddit_async_search():
-    """Async search works."""
-    respx.get("https://www.reddit.com/search.rss").mock(
-        return_value=httpx.Response(200, text=REDDIT_RSS_RESPONSE)
-    )
-    client = RedditClient()
-    results = await client.asearch("search aggregators", max_results=5)
+async def test_async_search(config):
+    respx.get(TOKEN_URL).mock(return_value=httpx.Response(200, text=_token_js()))
+    respx.get(SEARCH_URL).mock(return_value=httpx.Response(200, text=_jsonp(RESULTS)))
 
-    assert len(results) == 2
+    results = await RedditClient(config).asearch("x", max_results=1)
+
+    assert len(results) == 1
     assert results[0].source == "reddit"
-    assert "[r/selfhosted]" in results[0].title
-
-
-@respx.mock
-def test_reddit_fetches_from_www_not_old():
-    """Regression: old.reddit.com answers /search.rss with HTML, not Atom.
-
-    It returns HTTP 200 while doing so, so nothing fails until the parser,
-    and every mocked test still passed while the live engine was broken.
-    """
-    route = respx.get("https://www.reddit.com/search.rss").mock(
-        return_value=httpx.Response(200, text=REDDIT_RSS_EMPTY)
-    )
-    RedditClient().search("test")
-
-    assert route.called
-    assert "old.reddit.com" not in str(respx.calls[0].request.url)
-
-
-@respx.mock
-def test_reddit_wellformed_html_is_not_mistaken_for_an_empty_feed():
-    """A blocked request arrives as an HTML page with a 200 status.
-
-    This sample happens to be well-formed XML, so it parses without error and
-    would be reported as "no results" unless the root element is checked. A
-    wrong answer that looks right is worse than a failure.
-    """
-    respx.get("https://www.reddit.com/search.rss").mock(
-        return_value=httpx.Response(200, text="<!DOCTYPE html><html><body>no</body></html>")
-    )
-    with pytest.raises(RuntimeError, match="did not return an Atom feed"):
-        RedditClient().search("test")
-
-
-@respx.mock
-def test_reddit_malformed_html_gives_a_readable_error():
-    """The real interstitial is not well-formed, so it fails in the parser."""
-    respx.get("https://www.reddit.com/search.rss").mock(
-        return_value=httpx.Response(
-            200, text='<!DOCTYPE html><html lang="en" device=desktop><head prefix="og: x"></html>'
-        )
-    )
-    with pytest.raises(RuntimeError, match="did not return an Atom feed"):
-        RedditClient().search("test")
-
-
-@respx.mock
-def test_reddit_url_normalized():
-    """old.reddit.com URLs are normalized to reddit.com."""
-    respx.get("https://www.reddit.com/search.rss").mock(
-        return_value=httpx.Response(200, text=REDDIT_RSS_RESPONSE)
-    )
-    client = RedditClient()
-    results = client.search("test", max_results=5)
-
-    assert "old.reddit.com" not in results[0].url
-    assert "reddit.com" in results[0].url

@@ -149,8 +149,15 @@ class AllEnginesClient:
             "hackernews": get_breaker("hackernews").call(
                 HackerNewsClient(config=config).asearch(query, max_results=max_results)
             ),
-            "reddit": get_breaker("reddit").call(
-                RedditClient(config=config).asearch(query, max_results=max_results)
+            # Invisible until MONSTER_REDDIT_CSE_IDS names a search box (see reddit.py).
+            **(
+                {
+                    "reddit": get_breaker("reddit").call(
+                        RedditClient(config=config).asearch(query, max_results=max_results)
+                    )
+                }
+                if config.reddit_cse_ids
+                else {}
             ),
             "github_repos": get_breaker("github_repos").call(
                 GithubReposClient(config=config).asearch(query, max_results=max_results)
@@ -428,6 +435,9 @@ class AllEnginesClient:
             }
 
         engines = _make_engines()
+        if not config.reddit_cse_ids:
+            # Invisible until MONSTER_REDDIT_CSE_IDS names a search box (see reddit.py).
+            del engines["reddit"]
 
         # ---- Router-gated: only add when query type matches (mirrors _build_engines) ----
         if category == QueryCategory.ACADEMIC:

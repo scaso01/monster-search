@@ -95,4 +95,5 @@ asyncio_mode = "auto"
 markers = [
     "integration: requires the self-hosted containers to be running (deselect with '-m \"not integration\"')",
     "slow: an AI engine or full sweep, roughly a minute or more per test",
+    "reddit_unset: run without MONSTER_REDDIT_CSE_IDS (test_all_engines sets it otherwise)",
 ]

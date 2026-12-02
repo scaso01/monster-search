@@ -724,26 +724,33 @@ def _probe_reddit(config: Config) -> tuple[bool, str]:
     The probe used to carry its own copy of the endpoint, so when Reddit
     retired the feed on old.reddit.com the two drifted apart and the probe
     kept reporting an engine that had already stopped working.
-    """
-    from monster_search.clients.reddit import RedditClient
 
+    The answer is reused for an hour. Every search spends the shared hourly
+    budget, and the health check once ran 202 times in a day.
+    """
+    from monster_search.clients.reddit import (
+        RedditBudgetSpent,
+        RedditClient,
+        last_probe,
+        save_probe,
+    )
+
+    if not config.reddit_cse_ids:
+        return NOT_CONFIGURED, "MONSTER_REDDIT_CSE_IDS not set — reddit is disabled"
+    cached = last_probe(3600)
+    if cached is not None:
+        return cached
     try:
         results = RedditClient(config=config).search("rust programming", max_results=1)
-    except httpx.HTTPStatusError as exc:
-        # Reddit rate-limits the feed per source address after a handful of
-        # requests, so repeated health checks provoke this on their own. It is
-        # a distinct condition from the engine being unreachable and wants a
-        # different response, namely waiting rather than debugging.
-        if exc.response.status_code == 429:
-            return False, "rate limited by reddit (429), try again in a few minutes"
-        return False, f"HTTP {exc.response.status_code}"
-    except httpx.HTTPError as exc:
-        return False, f"connection error: {exc}"
-    except RuntimeError as exc:
+    except RedditBudgetSpent as exc:
+        # Not stored: the budget frees within the hour and says nothing about Google.
         return False, str(exc)
-    if not results:
-        return False, "0 entries in Reddit RSS for 'rust programming'"
-    return True, ""
+    except RuntimeError as exc:
+        ok, detail = False, str(exc)
+    else:
+        ok, detail = (True, "") if results else (False, "0 posts for 'rust programming'")
+    save_probe(ok, detail)
+    return ok, detail
 
 
 def _probe_fyin(config: Config) -> tuple[bool, str]:

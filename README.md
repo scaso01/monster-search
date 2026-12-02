@@ -74,7 +74,7 @@ monster-search --health
 | searchcode_repo | Code | opt-in | searchcode.com API (requires --repo) | ~2s |
 | Hacker News | Community | 1 | Algolia API | ~2s |
 | HuggingFace | AI/ML | 1 | HuggingFace Hub API | ~3s |
-| Reddit | Community | 1 | Reddit Atom feed | ~3s |
+| Reddit | Community | 1 | Google search box limited to reddit.com (`MONSTER_REDDIT_CSE_IDS`) | ~3s |
 | CheapShark | Shopping | 1 | CheapShark API | ~2s |
 | SlickDeals | Shopping | 1 | SlickDeals API | ~3s |
 | Crawl4AI | Utility | -- | Self-hosted (Docker, :11235) | ~15s |

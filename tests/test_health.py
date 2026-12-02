@@ -148,11 +148,6 @@ def _mock_all_services(respx_mock: respx.MockRouter | None = None) -> None:
         return_value=httpx.Response(200, json=[{"modelId": "bert-base-uncased"}])
     )
 
-    # Reddit: old.reddit.com RSS/Atom feed, ≥1 <entry>
-    respx.get("https://old.reddit.com/search.rss").mock(
-        return_value=httpx.Response(200, text=_atom_feed_with_entry())
-    )
-
     # Slickdeals RSS: ≥1 <item>
     respx.get("https://slickdeals.net/newsearch.php").mock(
         return_value=httpx.Response(200, text=_rss_with_item())

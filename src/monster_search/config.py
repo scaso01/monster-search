@@ -300,6 +300,15 @@ class Config:
     reddit_timeout: int = field(
         default_factory=lambda: int(os.environ.get("MONSTER_REDDIT_TIMEOUT", "15"))
     )
+    # IDs of Google search boxes limited to reddit.com, tried in order. Empty by
+    # default: an ID is someone's box, so a fresh clone must choose its own.
+    reddit_cse_ids: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            p.strip()
+            for p in os.environ.get("MONSTER_REDDIT_CSE_IDS", "").split(",")
+            if p.strip()
+        )
+    )
 
     # Shopping — CheapShark (no key needed)
     cheapshark_timeout: int = field(
