@@ -30,17 +30,28 @@ STATUS_FILE = LOG.with_suffix(".json")
 OPTIONAL_CHECKS = frozenset({"perplexity"})
 RATE_LIMIT_TRIES = 3
 RATE_LIMIT_WAIT_S = 240
+RSS_TRIES = 3
+RSS_WAIT_S = 30
+_rss_links: list[str] = []
 
 
 def _google_news_links(n: int) -> list[str]:
     from monster_search.clients.gnews import GNEWS_RSS_BASE
 
-    feed = feedparser.parse(httpx.get(GNEWS_RSS_BASE, timeout=20, params={
-        "q": "NASA", "hl": "en-US", "gl": "US", "ceid": "US:en"}).text)
-    links = [str(e.link) for e in feed.entries[:n]]
-    if not links:
-        raise RuntimeError("Google News RSS returned no items")
-    return links
+    # Google sometimes answers a repeat fetch seconds later with an empty feed: fetch once per run, retry empties.
+    if not _rss_links:
+        for attempt in range(RSS_TRIES):
+            resp = httpx.get(GNEWS_RSS_BASE, timeout=20, params={
+                "q": "NASA", "hl": "en-US", "gl": "US", "ceid": "US:en"})
+            links = [str(e.link) for e in feedparser.parse(resp.text).entries]
+            if links:
+                _rss_links.extend(links)
+                break
+            if attempt == RSS_TRIES - 1:
+                raise RuntimeError(f"Google News RSS returned no items after {RSS_TRIES} tries "
+                                   f"(last HTTP {resp.status_code}, {len(resp.text)} bytes)")
+            time.sleep(RSS_WAIT_S)
+    return _rss_links[:n]
 
 
 def check_perplexity() -> str:

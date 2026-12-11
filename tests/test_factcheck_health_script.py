@@ -42,6 +42,53 @@ def test_only_perplexity_is_optional():
     assert fh.OPTIONAL_CHECKS == {"perplexity"}
 
 
+_FEED = ("<rss><channel><item><link>https://news.google.com/a</link></item>"
+         "<item><link>https://news.google.com/b</link></item></channel></rss>")
+_EMPTY = "<rss><channel></channel></rss>"
+
+
+class _Resp:
+    def __init__(self, text: str, status: int = 200):
+        self.text, self.status_code = text, status
+
+
+def _fake_rss(monkeypatch, bodies: list[str]) -> list[int]:
+    calls: list[int] = []
+
+    def get(*a, **k):
+        calls.append(1)
+        return _Resp(bodies[min(len(calls), len(bodies)) - 1])
+
+    monkeypatch.setattr(fh.httpx, "get", get)
+    monkeypatch.setattr(fh.time, "sleep", lambda s: None)
+    monkeypatch.setattr(fh, "_rss_links", [])
+    return calls
+
+
+def test_rss_fetched_once_and_shared(monkeypatch):
+    calls = _fake_rss(monkeypatch, [_FEED, _EMPTY])
+    assert fh._google_news_links(3) == ["https://news.google.com/a", "https://news.google.com/b"]
+    assert fh._google_news_links(1) == ["https://news.google.com/a"]
+    assert len(calls) == 1
+
+
+def test_empty_rss_is_retried(monkeypatch):
+    calls = _fake_rss(monkeypatch, [_EMPTY, _FEED])
+    assert fh._google_news_links(1) == ["https://news.google.com/a"]
+    assert len(calls) == 2
+
+
+def test_rss_empty_every_try_fails_with_status(monkeypatch):
+    calls = _fake_rss(monkeypatch, [_EMPTY])
+    try:
+        fh._google_news_links(1)
+    except RuntimeError as exc:
+        assert "HTTP 200" in str(exc)
+    else:
+        raise AssertionError("expected RuntimeError")
+    assert len(calls) == fh.RSS_TRIES
+
+
 def test_factcheck_survives_lapsed_perplexity(monkeypatch):
     def lapsed(claim, config, n):
         raise RuntimeError("Perplexity login has lapsed; log in to perplexity.ai in the browser")
